@@ -391,141 +391,99 @@
 
   function resolveModelSpec(modelId, apiMeta) {
     const id = String(modelId || '').toLowerCase();
+    const cleanId = id.replace(/-(?:20\d{6}|latest|preview)\b/g, '');
+    const verMatch =
+      cleanId.match(/(?:sonnet|opus|haiku|fable|mythos)[-.](\d+)(?:[-.](\d{1,2})(?!\d))?/) ||
+      cleanId.match(/(\d+)(?:[-.](\d{1,2}))?[-.](?:sonnet|opus|haiku|fable|mythos)/);
+    const ver = verMatch ? (parseInt(verMatch[1], 10) * 100 + parseInt(verMatch[2] || '0', 10)) : 0;
+    const verBonus = Math.min(0.9, ver / 10000);
+
     const customIn  = apiMeta?.pricing?.input  || apiMeta?.input_cost_per_mtok;
     const customOut = apiMeta?.pricing?.output || apiMeta?.output_cost_per_mtok;
 
-    let spec = {
+    const base = {
       inPrice: 2.0, write5mPrice: 2.50, write1hPrice: 4.0, cacheReadPrice: 0.10, outPrice: 10.0,
       minCacheTokens: 512, newTokenizer: true, forbidSampling: true,
       thinkingMode: 'adaptive', hwMaxTokens: 32000, chatMaxTokens: 4096,
-      rank: 15, badge: '[표준]', desc: '균형 모델'
+      rank: 10, badge: '[신규/미분류]', desc: '신규 계열 모델 (단가 임시 추정)'
     };
+    let spec = { ...base };
 
-    // 1순위: 5.5 세대 주력 추천 모델
-    if (id.includes('sonnet-5-5') || id.includes('sonnet-5.5')) {
-      spec = {
-        inPrice: 2.0, write5mPrice: 2.50, write1hPrice: 4.0, cacheReadPrice: 0.10, outPrice: 10.0,
-        minCacheTokens: 512, newTokenizer: true, forbidSampling: true,
-        thinkingMode: 'adaptive', hwMaxTokens: 32000, chatMaxTokens: 4096,
-        rank: 1, badge: '[최고효율 추천]', desc: '주력 최고 가성비 (캐시 95% 할인)'
-      };
-    } else if (id.includes('haiku-5-5') || id.includes('haiku-5.5')) {
-      spec = {
-        inPrice: 0.10, write5mPrice: 0.125, write1hPrice: 0.20, cacheReadPrice: 0.01, outPrice: 0.50,
-        longThreshold: 100000,
-        longInPrice: 0.50, longWrite5mPrice: 0.625, longWrite1hPrice: 1.0, longCacheReadPrice: 0.05, longOutPrice: 2.50,
-        minCacheTokens: 512, newTokenizer: true, forbidSampling: true,
-        thinkingMode: 'adaptive', hwMaxTokens: 32000, chatMaxTokens: 4096,
-        rank: 2, badge: '[검증용 추천]', desc: '초저렴 검증용 (10만t 이하 캐시 $0.01 / 초과시 5배)'
-      };
-    } else if (id.includes('opus-5-5') || id.includes('opus-5.5')) {
-      spec = {
-        inPrice: 4.0, write5mPrice: 5.0, write1hPrice: 8.0, cacheReadPrice: 0.20, outPrice: 20.0,
-        minCacheTokens: 512, newTokenizer: true, forbidSampling: true,
-        thinkingMode: 'adaptive', hwMaxTokens: 32000, chatMaxTokens: 4096,
-        rank: 3, badge: '[고난도 추천]', desc: '최고성능 코딩·지식 작업용 (캐시 95% 할인)'
-      };
-    } else if (id.includes('fable-5-1') || id.includes('fable-5.1') || id.includes('mythos-5-1') || id.includes('mythos-5.1')) {
-      spec = {
-        inPrice: 10.0, write5mPrice: 12.50, write1hPrice: 20.0, cacheReadPrice: 0.25, outPrice: 50.0,
-        minCacheTokens: 512, newTokenizer: true, forbidSampling: true,
-        thinkingMode: 'adaptive', hwMaxTokens: 32000, chatMaxTokens: 4096,
-        rank: 8, badge: '[특수 고비용]', desc: '초장기 추론 특화 (캐시 97.5% 할인 $0.25)'
-      };
+    if (id.includes('sonnet')) {
+      if (ver > 505 || ver === 0) {
+        spec = { ...base, rank: (ver ? 1 - verBonus : 10), badge: '[신규 Sonnet]', desc: '신규 세대 (단가 5.5 기준 임시 추정)' };
+      } else if (ver === 505) {
+        spec = { ...base, rank: 4, badge: '[최고효율 추천]', desc: '주력 최고 가성비 (캐시 95% 할인)' };
+      } else if (ver >= 500) {
+        spec = { ...base, cacheReadPrice: 0.20, minCacheTokens: 1024, hwMaxTokens: 16384, rank: 20, badge: '[구형-비효율]', desc: 'Sonnet 5.5 권장 (캐시 적중 $0.20으로 2배 비쌈)' };
+      } else if (ver >= 406) {
+        spec = { ...base, inPrice: 3.0, write5mPrice: 3.75, write1hPrice: 6.0, cacheReadPrice: 0.30, outPrice: 15.0, minCacheTokens: 1024, newTokenizer: ver >= 407, hwMaxTokens: 16384, rank: 30, badge: '[구형-비효율]', desc: 'Sonnet 5.5 대비 요금 1.5배 비쌈' };
+      } else {
+        spec = { ...base, inPrice: 3.0, write5mPrice: 3.75, write1hPrice: 6.0, cacheReadPrice: 0.30, outPrice: 15.0, minCacheTokens: 1024, newTokenizer: false, forbidSampling: false, thinkingMode: ver >= 307 ? 'manual' : 'none', hwMaxTokens: 16384, rank: 35, badge: '[구형-비효율]', desc: 'Sonnet 5.5 대비 요금 1.5배 비쌈' };
+      }
+    } else if (id.includes('haiku')) {
+      if (ver > 505 || ver === 0) {
+        spec = { ...base, inPrice: 0.10, write5mPrice: 0.125, write1hPrice: 0.20, cacheReadPrice: 0.01, outPrice: 0.50, rank: (ver ? 2 - verBonus : 10), badge: '[신규 Haiku]', desc: '신규 세대 (단가 5.5 기준 임시 추정)' };
+      } else if (ver === 505) {
+        spec = { ...base, inPrice: 0.10, write5mPrice: 0.125, write1hPrice: 0.20, cacheReadPrice: 0.01, outPrice: 0.50, longThreshold: 100000, longInPrice: 0.50, longWrite5mPrice: 0.625, longWrite1hPrice: 1.0, longCacheReadPrice: 0.05, longOutPrice: 2.50, rank: 5, badge: '[검증용 추천]', desc: '초저렴 검증용 (10만t 이하 캐시 $0.01 / 초과시 5배)' };
+      } else if (ver >= 407) {
+        spec = { ...base, inPrice: 1.0, write5mPrice: 1.25, write1hPrice: 2.0, cacheReadPrice: 0.10, outPrice: 5.0, minCacheTokens: 1024, hwMaxTokens: 16384, rank: 24, badge: '[구형-비효율]', desc: 'Haiku 5.5 권장' };
+      } else if (ver >= 405) {
+        spec = { ...base, inPrice: 1.0, write5mPrice: 1.25, write1hPrice: 2.0, cacheReadPrice: 0.10, outPrice: 5.0, minCacheTokens: 4096, newTokenizer: false, forbidSampling: false, thinkingMode: 'manual', hwMaxTokens: 8192, rank: 36, badge: '[구형-10배비쌈]', desc: 'Haiku 5.5 대비 요금 10배 비쌈' };
+      } else {
+        spec = { ...base, inPrice: 0.80, write5mPrice: 1.0, write1hPrice: 1.60, cacheReadPrice: 0.08, outPrice: 4.0, minCacheTokens: 2048, newTokenizer: false, forbidSampling: false, thinkingMode: 'none', hwMaxTokens: 8192, rank: 41, badge: '[구형-8배비쌈]', desc: 'Haiku 5.5 대비 요금 8배 비쌈' };
+      }
+    } else if (id.includes('opus')) {
+      if (ver > 505 || ver === 0) {
+        spec = { ...base, inPrice: 4.0, write5mPrice: 5.0, write1hPrice: 8.0, cacheReadPrice: 0.20, outPrice: 20.0, rank: (ver ? 3 - verBonus : 10), badge: '[신규 Opus]', desc: '신규 세대 (단가 5.5 기준 임시 추정)' };
+      } else if (ver === 505) {
+        spec = { ...base, inPrice: 4.0, write5mPrice: 5.0, write1hPrice: 8.0, cacheReadPrice: 0.20, outPrice: 20.0, rank: 6, badge: '[고난도 추천]', desc: '최고성능 코딩·지식 작업용 (캐시 95% 할인)' };
+      } else if (ver >= 407) {
+        spec = { ...base, inPrice: 5.0, write5mPrice: 6.25, write1hPrice: 10.0, cacheReadPrice: 0.50, outPrice: 25.0, minCacheTokens: ver >= 500 ? 512 : (ver === 408 ? 1024 : 2048), hwMaxTokens: 16384, rank: ver >= 408 ? 21 : 25, badge: '[구형-비효율]', desc: 'Opus 5.5 권장 ($4/$20 대비 더 비쌈)' };
+      } else if (ver >= 405) {
+        spec = { ...base, inPrice: 5.0, write5mPrice: 6.25, write1hPrice: 10.0, cacheReadPrice: 0.50, outPrice: 25.0, minCacheTokens: 4096, newTokenizer: false, forbidSampling: ver === 406, thinkingMode: ver === 406 ? 'adaptive' : 'manual', hwMaxTokens: 16384, rank: 31, badge: '[구형-비효율]', desc: 'Opus 5.5 대비 요금 비쌈' };
+      } else {
+        spec = { ...base, inPrice: 15.0, write5mPrice: 18.75, write1hPrice: 30.0, cacheReadPrice: 1.50, outPrice: 75.0, minCacheTokens: 1024, newTokenizer: false, forbidSampling: false, thinkingMode: ver >= 307 ? 'manual' : 'none', hwMaxTokens: 16384, rank: 50, badge: '[구형-초고비용]', desc: 'Opus 5.5 대비 3.75배 비쌈 ($15/$75)' };
+      }
     } else if (id.includes('fable') || id.includes('mythos')) {
-      spec = {
-        inPrice: 10.0, write5mPrice: 12.50, write1hPrice: 20.0, cacheReadPrice: 1.0, outPrice: 50.0,
-        minCacheTokens: 512, newTokenizer: true, forbidSampling: true,
-        thinkingMode: 'adaptive', hwMaxTokens: 32000, chatMaxTokens: 4096,
-        rank: 22, badge: '[구형-비효율]', desc: '5.1 사용 권장 (캐시 적중 $1로 4배 비쌈)'
-      };
-    } else if (id.includes('sonnet-5')) {
-      spec = {
-        inPrice: 2.0, write5mPrice: 2.50, write1hPrice: 4.0, cacheReadPrice: 0.20, outPrice: 10.0,
-        minCacheTokens: 1024, newTokenizer: true, forbidSampling: true,
-        thinkingMode: 'adaptive', hwMaxTokens: 16384, chatMaxTokens: 4096,
-        rank: 20, badge: '[구형-비효율]', desc: 'Sonnet 5.5 권장 (캐시 적중 $0.20으로 2배 비쌈)'
-      };
-    } else if (id.includes('opus-5') || id.includes('opus-4-8') || id.includes('opus-4.8')) {
-      spec = {
-        inPrice: 5.0, write5mPrice: 6.25, write1hPrice: 10.0, cacheReadPrice: 0.50, outPrice: 25.0,
-        minCacheTokens: id.includes('opus-5') ? 512 : 1024, newTokenizer: true, forbidSampling: true,
-        thinkingMode: 'adaptive', hwMaxTokens: 16384, chatMaxTokens: 4096,
-        rank: 21, badge: '[구형-비효율]', desc: 'Opus 5.5 권장 ($4/$20 대비 더 비쌈)'
-      };
-    } else if (id.includes('opus-4-7') || id.includes('opus-4.7')) {
-      spec = {
-        inPrice: 5.0, write5mPrice: 6.25, write1hPrice: 10.0, cacheReadPrice: 0.50, outPrice: 25.0,
-        minCacheTokens: 2048, newTokenizer: true, forbidSampling: true,
-        thinkingMode: 'adaptive', hwMaxTokens: 16384, chatMaxTokens: 4096,
-        rank: 25, badge: '[구형-비효율]', desc: 'Opus 5.5 권장 (신규 토크나이저 시작 세대)'
-      };
-    } else if (id.includes('sonnet-4-6') || id.includes('sonnet-4.6')) {
-      // 가격표 주석 1: Sonnet 4.6 이하 모델은 이전 토크나이저 사용
-      spec = {
-        inPrice: 3.0, write5mPrice: 3.75, write1hPrice: 6.0, cacheReadPrice: 0.30, outPrice: 15.0,
-        minCacheTokens: 1024, newTokenizer: false, forbidSampling: true,
-        thinkingMode: 'adaptive', hwMaxTokens: 16384, chatMaxTokens: 4096,
-        rank: 30, badge: '[구형-비효율]', desc: 'Sonnet 5.5 대비 요금 1.5배 비쌈'
-      };
-    } else if (id.includes('opus-4-6') || id.includes('opus-4-5')) {
-      spec = {
-        inPrice: 5.0, write5mPrice: 6.25, write1hPrice: 10.0, cacheReadPrice: 0.50, outPrice: 25.0,
-        minCacheTokens: 4096, newTokenizer: false, forbidSampling: id.includes('4-6'),
-        thinkingMode: id.includes('4-6') ? 'adaptive' : 'manual', hwMaxTokens: 16384, chatMaxTokens: 4096,
-        rank: 31, badge: '[구형-비효율]', desc: 'Opus 5.5 대비 요금 비쌈'
-      };
-    } else if (id.includes('opus-4-1') || id.includes('opus-4')) {
-      spec = {
-        inPrice: 15.0, write5mPrice: 18.75, write1hPrice: 30.0, cacheReadPrice: 1.50, outPrice: 75.0,
-        minCacheTokens: 1024, newTokenizer: false, forbidSampling: false,
-        thinkingMode: 'manual', hwMaxTokens: 16384, chatMaxTokens: 4096,
-        rank: 50, badge: '[구형-초고비용]', desc: 'Opus 5.5 대비 3.75배 비쌈 ($15/$75)'
-      };
-    } else if (id.includes('sonnet-4') || id.includes('3-7-sonnet')) {
-      spec = {
-        inPrice: 3.0, write5mPrice: 3.75, write1hPrice: 6.0, cacheReadPrice: 0.30, outPrice: 15.0,
-        minCacheTokens: 1024, newTokenizer: false, forbidSampling: false,
-        thinkingMode: 'manual', hwMaxTokens: 16384, chatMaxTokens: 4096,
-        rank: 35, badge: '[구형-비효율]', desc: 'Sonnet 5.5 대비 요금 1.5배 비쌈'
-      };
-    } else if (id.includes('haiku-4-5')) {
-      spec = {
-        inPrice: 1.0, write5mPrice: 1.25, write1hPrice: 2.0, cacheReadPrice: 0.10, outPrice: 5.0,
-        minCacheTokens: 4096, newTokenizer: false, forbidSampling: false,
-        thinkingMode: 'manual', hwMaxTokens: 8192, chatMaxTokens: 4096,
-        rank: 36, badge: '[구형-10배비쌈]', desc: 'Haiku 5.5 대비 요금 10배 비쌈'
-      };
-    } else if (id.includes('3-5-haiku') || id.includes('haiku-3-5')) {
-      spec = {
-        inPrice: 0.80, write5mPrice: 1.0, write1hPrice: 1.60, cacheReadPrice: 0.08, outPrice: 4.0,
-        minCacheTokens: 2048, newTokenizer: false, forbidSampling: false,
-        thinkingMode: 'none', hwMaxTokens: 8192, chatMaxTokens: 4096,
-        rank: 41, badge: '[구형-8배비쌈]', desc: 'Haiku 5.5 대비 요금 8배 비쌈'
-      };
+      if (ver > 502) {
+        spec = { ...base, inPrice: 8.0, write5mPrice: 10.0, write1hPrice: 16.0, cacheReadPrice: 0.20, outPrice: 40.0, rank: 7 - verBonus, badge: '[신규 특수]', desc: '신규 세대 (단가 5.2 기준 임시 추정)' };
+      } else if (ver === 502) {
+        spec = { ...base, inPrice: 8.0, write5mPrice: 10.0, write1hPrice: 16.0, cacheReadPrice: 0.20, outPrice: 40.0, rank: 8, badge: '[특수 최신]', desc: '초장기 추론 최신 (5.1 대비 20% 인하·캐시 $0.20)' };
+      } else if (ver === 501) {
+        spec = { ...base, inPrice: 10.0, write5mPrice: 12.50, write1hPrice: 20.0, cacheReadPrice: 0.25, outPrice: 50.0, rank: 12, badge: '[구형 특수]', desc: '5.2 사용 권장 ($8/$40 대비 25% 비쌈)' };
+      } else {
+        spec = { ...base, inPrice: 10.0, write5mPrice: 12.50, write1hPrice: 20.0, cacheReadPrice: 1.0, outPrice: 50.0, rank: 22, badge: '[구형-비효율]', desc: '5.2 사용 권장 (캐시 적중 $1로 5배 비쌈)' };
+      }
     }
 
     if (customIn) {
       spec.inPrice = Number(customIn);
       spec.write5mPrice = Number((spec.inPrice * 1.25).toFixed(4));
       spec.write1hPrice = Number((spec.inPrice * 2.0).toFixed(4));
+      if (apiMeta?.pricing?.cache_read) {
+        spec.cacheReadPrice = Number(apiMeta.pricing.cache_read);
+      } else if (spec.cacheReadPrice >= spec.inPrice) {
+        spec.cacheReadPrice = Number((spec.inPrice * 0.1).toFixed(4));
+      }
     }
     if (customOut) spec.outPrice = Number(customOut);
     return spec;
   }
 
   const DEFAULT_MODELS = [
-    { id: 'claude-sonnet-5-5',          name: 'Claude Sonnet 5.5' },
-    { id: 'claude-haiku-5-5',           name: 'Claude Haiku 5.5' },
-    { id: 'claude-opus-5-5',            name: 'Claude Opus 5.5' },
-    { id: 'claude-fable-5-1',           name: 'Claude Fable 5.1' },
-    { id: 'claude-mythos-5-1',          name: 'Claude Mythos 5.1' },
-    { id: 'claude-sonnet-5',            name: 'Claude Sonnet 5' },
-    { id: 'claude-opus-5',              name: 'Claude Opus 5' },
-    { id: 'claude-sonnet-4-6',          name: 'Claude Sonnet 4.6' },
-    { id: 'claude-haiku-4-5',           name: 'Claude Haiku 4.5' }
+    { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
+    { id: 'claude-haiku-5-5',  name: 'Claude Haiku 5.5' },
+    { id: 'claude-opus-5-5',   name: 'Claude Opus 5.5' },
+    { id: 'claude-fable-5-2',  name: 'Claude Fable 5.2' },
+    { id: 'claude-mythos-5-2', name: 'Claude Mythos 5.2' },
+    { id: 'claude-fable-5-1',  name: 'Claude Fable 5.1' },
+    { id: 'claude-mythos-5-1', name: 'Claude Mythos 5.1' },
+    { id: 'claude-sonnet-5',   name: 'Claude Sonnet 5' },
+    { id: 'claude-opus-5',     name: 'Claude Opus 5' },
+    { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' },
+    { id: 'claude-haiku-4-5',  name: 'Claude Haiku 4.5' }
   ].map(m => ({ ...m, ...resolveModelSpec(m.id) })).sort((a, b) => a.rank - b.rank);
-
   const DEFAULT_SYSTEM_PROMPT = ``;
 
   /* ═══════════════════════════════════════════════
