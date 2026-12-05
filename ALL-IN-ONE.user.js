@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [통합] 내 전용 웹사이트 편의성 & 광고 차단팩
 // @namespace    http://tampermonkey.net/
-// @version      4.5
+// @version      4.6
 // @description  1.나무위키 광고차단 | 2.툰코(서브도메인 대응) 스크롤메뉴·배너제거 | 3.유튜브 PiP·백그라운드 연속재생(rAF우회/0:00돌파)·최고화질 | 4.디시 스텔스·IP/반고닉·핀셋차단 | 5.블로그·티스토리 복사해제
 //
 // --- [1. 나무위키 주소 규칙] ---
@@ -2317,12 +2317,61 @@
             let lastActiveMedia = null;
             const origMediaPlay = HTMLMediaElement.prototype.play;
 
+            function parseDurationSec(str) {
+                if (!str) return 0;
+                const parts = str.trim().split(':').map(Number);
+                if (parts.some(isNaN)) return 0;
+                if (parts.length === 2) return parts[0] * 60 + parts[1];
+                if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+                return 0;
+            }
+
             function isSpotifyAdVisible() {
-                const hasAdTitle = !!document.querySelector(
-                    '[data-testid="context-item-info-ad-title"], [data-testid="context-item-info-ad-subtitle"], [data-testid="now-playing-widget"] a[href*="spotify.com/ad"]'
+                // 1) 오디오 광고 전용 DOM 및 외부 광고주 배너 링크 감지
+                const hasAdNode = !!document.querySelector(
+                    '[data-testid="context-item-info-ad-title"], ' +
+                    '[data-testid="context-item-info-ad-subtitle"], ' +
+                    '[data-testid="now-playing-widget"] a[href*="spotify.com/ad"], ' +
+                    '[data-testid="now-playing-widget"] a[target="_blank"]'
                 );
-                const isTitleAd = /^Spotify\s*[–-]\s*(Advertisement|광고)$/i.test((document.title || '').trim());
-                return hasAdTitle || isTitleAd;
+                if (hasAdNode) return true;
+
+                // 2) 탭 제목 & iOS MediaSession 메타데이터 감지 (백그라운드에서 가장 빠름)
+                const docTitle = (document.title || '').trim();
+                if (/^(Spotify\s*[–-]\s*)?(Advertisement|광고)$/i.test(docTitle)) return true;
+
+                try {
+                    const metaTitle = (navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.title) || '';
+                    if (/^(Advertisement|광고)$/i.test(metaTitle.trim())) return true;
+                } catch (e) {}
+
+                // 3) 일반 노래 링크가 있으면 여기서 즉시 종료 (불필요한 DOM 조회 생략)
+                const widget = document.querySelector('[data-testid="now-playing-widget"]');
+                if (!widget) return false;
+                if (widget.querySelector('a[href*="/track/"], a[href*="/album/"], a[href*="/episode/"]')) {
+                    return false;
+                }
+
+                // 4) 일반 트랙 링크가 없을 때만 광고 문구 및 짧은 길이+스킵잠금 복합 판별 실행
+                const widgetText = (widget.textContent || '').trim();
+                if (/(Advertisement|자세히 알아보기|Learn more|^광고$)/i.test(widgetText)) {
+                    return true;
+                }
+
+                const durEl = document.querySelector('[data-testid="playback-duration"]');
+                let durSec = parseDurationSec(durEl ? durEl.textContent : '');
+                if (!durSec && lastActiveMedia && isFinite(lastActiveMedia.duration)) {
+                    durSec = Math.round(lastActiveMedia.duration);
+                }
+
+                const nextBtn = document.querySelector('[data-testid="control-button-skip-forward"]');
+                const isNextLocked = !!(nextBtn && (nextBtn.disabled || nextBtn.getAttribute('aria-disabled') === 'true'));
+
+                if (isNextLocked && durSec >= 5 && durSec <= 35) {
+                    return true;
+                }
+
+                return false;
             }
 
             function recoverPlayback(mediaEl) {
