@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [통합] 내 전용 웹사이트 편의성 & 광고 차단팩
 // @namespace    http://tampermonkey.net/
-// @version      4.4
+// @version      4.5
 // @description  1.나무위키 광고차단 | 2.툰코(서브도메인 대응) 스크롤메뉴·배너제거 | 3.유튜브 PiP·백그라운드 연속재생(rAF우회/0:00돌파)·최고화질 | 4.디시 스텔스·IP/반고닉·핀셋차단 | 5.블로그·티스토리 복사해제
 //
 // --- [1. 나무위키 주소 규칙] ---
@@ -26,6 +26,8 @@
 // @match        *://blog.naver.com/*
 // @match        *://*.blog.naver.com/*
 // @match        *://*.tistory.com/*
+// --- [6. 스포티파이 웹 플레이어 주소 규칙] ---
+// @match        *://open.spotify.com/*
 //
 // --- [공통 실행 시점 및 권한 (모든 스크립트 앱 100% 호환)] ---
 // @run-at       document-start
@@ -43,7 +45,8 @@
         toonkor:      true, // 모듈 2: 툰코 뷰어 스크롤 메뉴 + 도박 배너/팝업 제거
         youtube:      true, // 모듈 3: 유튜브 백그라운드 연속재생(3곡 멈춤 해결) + 최고화질 + 반투명 PiP
         dcinside:     true, // 모듈 4: 디시 스텔스 + IP/반고닉 식별 + 갤로그 ID 핀셋 차단 관리
-        copyUnlocker: true  // 모듈 5: 네이버 블로그 & 티스토리 복사 방지 해제 (무소음)
+        copyUnlocker: true,  // 모듈 5: 네이버 블로그 & 티스토리 복사 방지 해제 (무소음)
+        spotify:      true  // 모듈 6: 스포티파이 광고 위장/음소거 + iOS 백그라운드 연속재생
     };
     // =========================================================================
 
@@ -2194,5 +2197,392 @@
         })();
     }
     // ====================== [모듈 5: 복사 해제 끝] ============================
+
+// =========================================================================
+    // 📦 [모듈 6] Spotify Web Player 광고 차단/음소거 & iOS 백그라운드 연속재생 v1.0
+    // - 작동 조건: open.spotify.com 접속 시 (iOS 사파리는 '데스크톱 웹사이트 요청' 필수)
+    // - 핵심 기능:
+    //   1) document.hidden 위장 + 원본 Prototype 기반 실제 화면 잠금/탭 전환 판별
+    //   2) MediaSession 후킹 (다이내믹 아일랜드·잠금화면·이어폰 수동 정지 보존)
+    //   3) Detached <audio>/<video> 객체 직접 추적을 통한 백그라운드 끊김 자동 복구
+    //   4) 광고 API 200 OK 위장 차단 + 뚫린 오디오 광고 자동 음소거 폴백
+    // =========================================================================
+    if (ENABLE_MODULES.spotify && currentHost === 'open.spotify.com') {
+        (function() {
+            const SP_CONFIG = {
+                blockAdRequests: true,    // 광고 API 요청 위장 차단 (재생 프리징 발생 시 false로 변경해 음소거 폴백만 사용)
+                autoMuteFallback: true,   // 차단 우회 오디오 광고 감지 시 자동 음소거
+                hideUpgradeUI: true,      // 배너 및 프리미엄 업그레이드 유도 UI 숨김
+                keepScreenAwake: false    // 화면 켜둠 유지(Wake Lock) 여부 (음악 감상 시 배터리 절약을 위해 기본 false)
+            };
+
+            // [6-1] 실제 화면 잠금/탭 전환 감지용 원본 Descriptor 백업 (위장 전 document-start 시점 확보)
+            const nativeHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+            const nativeVisDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState');
+
+            function isRealHidden() {
+                try {
+                    if (nativeHiddenDesc && typeof nativeHiddenDesc.get === 'function') {
+                        return !!nativeHiddenDesc.get.call(document);
+                    }
+                    if (nativeVisDesc && typeof nativeVisDesc.get === 'function') {
+                        return nativeVisDesc.get.call(document) !== 'visible';
+                    }
+                } catch (e) {}
+                return false;
+            }
+
+            // 백그라운드 재생 유지용 visibility 상태 위장
+            try {
+                Object.defineProperties(document, {
+                    'hidden': { get: () => false, configurable: true },
+                    'webkitHidden': { get: () => false, configurable: true },
+                    'visibilityState': { get: () => 'visible', configurable: true },
+                    'webkitVisibilityState': { get: () => 'visible', configurable: true }
+                });
+            } catch (e) {}
+
+            const blockBgEvents = (e) => {
+                e.stopImmediatePropagation();
+            };
+            ['visibilitychange', 'webkitvisibilitychange', 'mozvisibilitychange', 'pagehide'].forEach(evt => {
+                window.addEventListener(evt, blockBgEvents, true);
+                document.addEventListener(evt, blockBgEvents, true);
+            });
+
+            // 상태 추적 변수
+            let isUserPaused = false;
+            let lastUserInteractionTime = 0;
+            let lastBgTransitionTime = 0;
+            let lastTrackTransitionTime = 0;
+            let lastAdPlayingTime = 0;
+            let isAdMutedActive = false;
+
+            let wasRealHidden = isRealHidden();
+            function syncVisibilityTransition() {
+                const curHidden = isRealHidden();
+                if (curHidden && !wasRealHidden) {
+                    lastBgTransitionTime = Date.now();
+                }
+                wasRealHidden = curHidden;
+                return curHidden;
+            }
+
+            window.addEventListener('blur', syncVisibilityTransition, true);
+            window.addEventListener('focus', syncVisibilityTransition, true);
+            window.addEventListener('pageshow', syncVisibilityTransition, true);
+
+            // [6-2] iOS 다이내믹 아일랜드·잠금화면·제어센터·이어폰 수동 제어 감지용 MediaSession 후킹
+            function setupSpotifyMediaSessionHook() {
+                if (!('mediaSession' in navigator) || !window.MediaSession) return;
+                try {
+                    const proto = window.MediaSession.prototype;
+                    if (proto && typeof proto.setActionHandler === 'function' && !proto.setActionHandler._spBgPatched) {
+                        const origSetActionHandler = proto.setActionHandler;
+                        const wrappedSetActionHandler = function(action, handler) {
+                            if (action === 'pause' || action === 'stop') {
+                                const wrappedPause = function() {
+                                    isUserPaused = true;
+                                    lastUserInteractionTime = Date.now();
+                                    if (typeof handler === 'function') return handler.apply(this, arguments);
+                                };
+                                return origSetActionHandler.call(this, action, wrappedPause);
+                            }
+                            if (action === 'play') {
+                                const wrappedPlay = function() {
+                                    isUserPaused = false;
+                                    if (typeof handler === 'function') return handler.apply(this, arguments);
+                                };
+                                return origSetActionHandler.call(this, action, wrappedPlay);
+                            }
+                            if (action === 'nexttrack' || action === 'previoustrack') {
+                                const wrappedSkip = function() {
+                                    isUserPaused = false;
+                                    lastTrackTransitionTime = Date.now();
+                                    if (typeof handler === 'function') return handler.apply(this, arguments);
+                                };
+                                return origSetActionHandler.call(this, action, wrappedSkip);
+                            }
+                            return origSetActionHandler.apply(this, arguments);
+                        };
+                        wrappedSetActionHandler._spBgPatched = true;
+                        proto.setActionHandler = wrappedSetActionHandler;
+                    }
+                } catch (e) {}
+            }
+            setupSpotifyMediaSessionHook();
+
+            // [6-3] DOM 비부착(Detached) 오디오/비디오 객체 포함 미디어 추적 및 시스템 정지 복구
+            const trackedMedia = new Set();
+            let lastActiveMedia = null;
+            const origMediaPlay = HTMLMediaElement.prototype.play;
+
+            function isSpotifyAdVisible() {
+                const hasAdTitle = !!document.querySelector(
+                    '[data-testid="context-item-info-ad-title"], [data-testid="context-item-info-ad-subtitle"], [data-testid="now-playing-widget"] a[href*="spotify.com/ad"]'
+                );
+                const isTitleAd = /^Spotify\s*[–-]\s*(Advertisement|광고)$/i.test((document.title || '').trim());
+                return hasAdTitle || isTitleAd;
+            }
+
+            function recoverPlayback(mediaEl) {
+                if (!mediaEl) return;
+                isUserPaused = false;
+                try {
+                    const p = origMediaPlay.call(mediaEl);
+                    if (p && typeof p.catch === 'function') {
+                        p.catch(() => {
+                            // 직접 play() 실패 시 UI 재생 버튼 폴백 시도
+                            const playBtn = document.querySelector('[data-testid="control-button-playpause"]');
+                            const label = playBtn ? (playBtn.getAttribute('aria-label') || '') : '';
+                            if (playBtn && /재생|Play/i.test(label) && !/일시정지|Pause/i.test(label)) {
+                                playBtn.click();
+                            }
+                        });
+                    }
+                } catch (e) {}
+            }
+
+            function attachMediaListeners(el) {
+                if (!el || el._spBgTracked) return;
+                el._spBgTracked = true;
+                trackedMedia.add(el);
+
+                el.addEventListener('play', () => {
+                    lastActiveMedia = el;
+                    isUserPaused = false;
+                    syncVisibilityTransition();
+                });
+
+                el.addEventListener('ended', () => {
+                    lastTrackTransitionTime = Date.now();
+                    isUserPaused = false;
+                });
+
+                el.addEventListener('pause', () => {
+                    if (el.ended) {
+                        lastTrackTransitionTime = Date.now();
+                        return;
+                    }
+
+                    syncVisibilityTransition();
+
+                    // 1. 최근 1000ms 이내 사용자 직접 터치/클릭/키보드/잠금화면 정지 시 수동 정지 확정
+                    if (Date.now() - lastUserInteractionTime < 1000) {
+                        isUserPaused = true;
+                        return;
+                    }
+
+                    // 2. 150ms 후 시스템 강제 일시정지 여부 판별 후 자동 복구
+                    setTimeout(() => {
+                        if (!el.paused || el.ended || isUserPaused) return;
+
+                        const curHidden = syncVisibilityTransition();
+                        const now = Date.now();
+
+                        const isSystemAutoPause =
+                            (curHidden && (now - lastBgTransitionTime < 1500)) ||
+                            (now - lastTrackTransitionTime < 3500) ||
+                            (now - lastAdPlayingTime < 2000) ||
+                            (el.currentTime < 0.8);
+
+                        if (isSystemAutoPause) {
+                            recoverPlayback(el);
+                        } else {
+                            isUserPaused = true;
+                        }
+                    }, 150);
+                });
+            }
+
+            if (!origMediaPlay._spBgPatched) {
+                const wrappedPlay = function() {
+                    attachMediaListeners(this);
+                    lastActiveMedia = this;
+                    return origMediaPlay.apply(this, arguments);
+                };
+                wrappedPlay._spBgPatched = true;
+                HTMLMediaElement.prototype.play = wrappedPlay;
+            }
+
+            // [6-4] 광고 API 요청 200 OK 위장 (DRM/음원 스트림 경로는 절대 건드리지 않음)
+            if (SP_CONFIG.blockAdRequests) {
+                const SAFE_ALLOW_PATTERNS = /fairplay|widevine|license|melody|storage-resolve|tracks|playlists/i;
+                const AD_URL_PATTERNS = [
+                    /\/ads\//i,
+                    /\/ad-logic\//i,
+                    /\/gabo-receiver-service\//i,
+                    /doubleclick\.net/i,
+                    /googlesyndication\.com/i
+                ];
+
+                const isAdRequest = (url) => {
+                    if (!url) return false;
+                    const str = typeof url === 'string' ? url : (url.url || '');
+                    if (!str || SAFE_ALLOW_PATTERNS.test(str)) return false;
+                    return AD_URL_PATTERNS.some(rx => rx.test(str));
+                };
+
+                const origFetch = window.fetch;
+                window.fetch = function(input, init) {
+                    if (isAdRequest(input)) {
+                        return Promise.resolve(new Response('{}', {
+                            status: 200,
+                            headers: { 'Content-Type': 'application/json' }
+                        }));
+                    }
+                    return origFetch.apply(this, arguments);
+                };
+
+                const origXhrOpen = XMLHttpRequest.prototype.open;
+                XMLHttpRequest.prototype.open = function(method, url) {
+                    this._isSpotifyAd = isAdRequest(url);
+                    return origXhrOpen.apply(this, arguments);
+                };
+
+                const origXhrSend = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.send = function() {
+                    if (this._isSpotifyAd) {
+                        Object.defineProperty(this, 'status', { value: 200, configurable: true });
+                        Object.defineProperty(this, 'readyState', { value: 4, configurable: true });
+                        Object.defineProperty(this, 'responseText', { value: '{}', configurable: true });
+                        Object.defineProperty(this, 'response', { value: '{}', configurable: true });
+                        setTimeout(() => {
+                            try {
+                                this.dispatchEvent(new Event('readystatechange'));
+                                this.dispatchEvent(new Event('load'));
+                                this.dispatchEvent(new Event('loadend'));
+                            } catch (e) {}
+                        }, 10);
+                        return;
+                    }
+                    return origXhrSend.apply(this, arguments);
+                };
+            }
+
+            // [6-5] 배너·업그레이드 유도 UI 제거
+            if (SP_CONFIG.hideUpgradeUI) {
+                const spStyle = document.createElement('style');
+                spStyle.id = 'sp-custom-clean-style';
+                spStyle.textContent = `
+                    [data-testid="ad-slot-container"],
+                    [data-testid="billboard-ad"],
+                    [data-testid="upgrade-button"],
+                    a[href*="/premium/"],
+                    div[data-testid="NPV_Panel_OpenDiv"] [data-testid*="ad"] {
+                        display: none !important;
+                    }
+                `;
+                (document.head || document.documentElement).appendChild(spStyle);
+            }
+
+            // [6-6] 사용자 플레이어 터치 감지, 상시 복구 워치독, 오디오 광고 음소거 폴백
+            runAtDocumentEnd(function() {
+                const SP_INTERACTION_SELECTOR = [
+                    '[data-testid="control-button-playpause"]',
+                    '[data-testid="play-button"]',
+                    '[data-testid="now-playing-bar"]',
+                    'button[aria-label*="일시정지"]',
+                    'button[aria-label*="Pause"]',
+                    'button[aria-label*="재생"]',
+                    'button[aria-label*="Play"]'
+                ].join(', ');
+
+                function recordSpUserInteraction(e) {
+                    if (!e.isTrusted) return;
+                    if (e.type === 'keydown') {
+                        const tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : '';
+                        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+                        if (e.code === 'Space' || e.code === 'MediaPlayPause' || e.key === ' ') {
+                            lastUserInteractionTime = Date.now();
+                        }
+                        return;
+                    }
+                    if (e.target && typeof e.target.closest === 'function' && e.target.closest(SP_INTERACTION_SELECTOR)) {
+                        lastUserInteractionTime = Date.now();
+                    }
+                }
+
+                ['pointerdown', 'touchstart', 'touchend', 'mousedown', 'click'].forEach(evt => {
+                    window.addEventListener(evt, recordSpUserInteraction, { capture: true, passive: true });
+                });
+                window.addEventListener('keydown', recordSpUserInteraction, true);
+
+                // 트랙 제목 변경 감지 (다음 곡 넘어갈 때 복구 타이머 갱신)
+                let lastTrackTitle = '';
+                const syncTrackChange = () => {
+                    const titleEl = document.querySelector('[data-testid="context-item-link"]');
+                    const currentTitle = titleEl ? titleEl.textContent.trim() : '';
+                    if (currentTitle && currentTitle !== lastTrackTitle) {
+                        lastTrackTitle = currentTitle;
+                        lastTrackTransitionTime = Date.now();
+                        isUserPaused = false;
+                    }
+                };
+
+                // 0.3초 주기 워치독: 오디오 광고 자동 음소거 + 백그라운드 강제 정지 복구
+                setInterval(() => {
+                    const curHidden = syncVisibilityTransition();
+                    syncTrackChange();
+
+                    // 1) 오디오 광고 자동 음소거 폴백 (백그라운드에서도 작동하도록 미디어 객체 직접 제어)
+                    if (SP_CONFIG.autoMuteFallback) {
+                        const adNow = isSpotifyAdVisible();
+                        if (adNow) {
+                            lastAdPlayingTime = Date.now();
+                            if (!isAdMutedActive) {
+                                isAdMutedActive = true;
+                                trackedMedia.forEach(m => {
+                                    m._spPrevMuted = m.muted;
+                                    m.muted = true;
+                                });
+                            }
+                        } else if (isAdMutedActive) {
+                            isAdMutedActive = false;
+                            trackedMedia.forEach(m => {
+                                if (typeof m._spPrevMuted === 'boolean') {
+                                    m.muted = m._spPrevMuted;
+                                    delete m._spPrevMuted;
+                                } else {
+                                    m.muted = false;
+                                }
+                            });
+                        }
+                    }
+
+                    // 2) 비사용자 일시정지 복구 점검
+                    if (lastActiveMedia && lastActiveMedia.paused && !lastActiveMedia.ended && !isUserPaused) {
+                        const now = Date.now();
+                        const shouldRecover =
+                            (curHidden && (now - lastBgTransitionTime < 1500)) ||
+                            (now - lastTrackTransitionTime < 3500) ||
+                            (now - lastAdPlayingTime < 2000) ||
+                            (lastActiveMedia.currentTime < 0.8);
+
+                        if (shouldRecover) {
+                            recoverPlayback(lastActiveMedia);
+                        }
+                    }
+                }, 300);
+
+                // 선택적 화면 절전 방지 (기본 off)
+                if (SP_CONFIG.keepScreenAwake) {
+                    let wakeLock = null;
+                    const requestWakeLock = async () => {
+                        if ('wakeLock' in navigator && !isRealHidden()) {
+                            try {
+                                if (!wakeLock || wakeLock.released) {
+                                    wakeLock = await navigator.wakeLock.request('screen');
+                                }
+                            } catch (e) {}
+                        }
+                    };
+                    window.addEventListener('focus', requestWakeLock);
+                    requestWakeLock();
+                }
+            });
+        })();
+    }
+    // ======================= [모듈 6: 스포티파이 끝] ==========================
 
 })();
